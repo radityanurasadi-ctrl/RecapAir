@@ -1,0 +1,732 @@
+# BLUEPRINT SISTEM INFORMASI MANAJEMEN AIR BERSIH (SIM-AIR)
+## Web Pembayaran Air - Laravel + Blade
+
+---
+
+## 1. PEMISAHAN FRONTEND DAN BACKEND
+
+### Backend (Laravel 12)
+| Lapisan | Teknologi | Lokasi |
+|---------|-----------|--------|
+| **Routing** | Laravel Router | routes/web.php, routes/auth.php |
+| **Controller** | Controller Pattern | app/Http/Controllers/ |
+| **Model** | Eloquent ORM | app/Models/ |
+| **Middleware** | Custom Role Middleware | app/Http/Middleware/ |
+| **Database** | Migration + SQLite | database/migrations/ |
+| **Service** | WhatsApp Service | app/Services/WhatsAppService.php |
+| **PDF** | barryvdh/laravel-dompdf | Invoice & Laporan PDF |
+| **Export** | CSV Stream Export | ExportController.php |
+
+### Frontend
+| Lapisan | Teknologi | Lokasi |
+|---------|-----------|--------|
+| **Templating** | Blade + Components | resources/views/ |
+| **Styling** | Tailwind CSS | resources/css/, tailwind.config.js |
+| **Interaktivitas** | Alpine.js (x-data, x-show) | Inline di Blade |
+| **Asset Bundling** | Vite + Laravel Vite | vite.config.js, package.json |
+
+> **Catatan:** Proyek direncanakan menggunakan Laravel + Livewire namun saat ini masih menggunakan Blade + Alpine.js. Livewire dapat diintegrasikan di tahap pengembangan selanjutnya.
+
+---
+
+## 2. STRUKTUR DATABASE
+
+### 2.1 Tabel: users
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id | bigint (PK) | Isi otomatis |
+| name | string(255) | Nama lengkap |
+| email | string(255) | Email (unique) |
+| email_verified_at | timestamp | Bisa kosong |
+| password | string(255) | Terenkripsi |
+| role | enum(admin,petugas) | Default: petugas |
+| no_whatsapp | string(20) | Bisa kosong |
+| remember_token | string(100) | Bisa kosong |
+| timestamps | - | created_at, updated_at |
+
+### 2.2 Tabel: wargakus
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id_warga | bigint (PK) | Isi otomatis |
+| nama | string(255) | Nama warga |
+| alamat_rumah | string(255) | Alamat lengkap |
+| blok_rt | string(50) | Bisa kosong, pengelompokan RT |
+| no_whatsapp | string(20) | Bisa kosong, untuk notifikasi |
+| nomor_rekening | string(50) | Unique, ID pelanggan |
+| status_aktif | boolean | Default: true |
+| timestamps | - | created_at, updated_at |
+
+### 2.3 Tabel: master_tarifs
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id_tarif | bigint (PK) | Isi otomatis |
+| nama_tarif | string(255) | Nama golongan tarif |
+| rentang_awal | decimal(10,2) | Batas bawah pemakaian |
+| rentang_akhir | decimal(10,2) | Bisa kosong (batas atas) |
+| harga_per_kubik | decimal(12,2) | Harga per m3 |
+| biaya_admin | decimal(12,2) | Default: 0 |
+| status_aktif | boolean | Default: true |
+| timestamps | - | created_at, updated_at |
+### 2.4 Tabel: pencatatan_meterans
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id_pencatatan | bigint (PK) | Isi otomatis |
+| id_warga | foreignId | FK ke wargakus(id_warga) |
+| id_petugas | foreignId | FK ke users(id) |
+| bulan_tahun | string(7) | Format: YYYY-MM |
+| meteran_awal | decimal(12,2) | Angka meteran sebelumnya |
+| meteran_akhir | decimal(12,2) | Angka meteran saat ini |
+| volume_pemakaian | decimal(12,2) | meteran_akhir - meteran_awal |
+| foto_bukti | string(255) | Bisa kosong, path foto |
+| status_validasi | enum(pending,valid,warning) | Default: pending |
+| catatan | text | Bisa kosong |
+| timestamps | - | created_at, updated_at |
+| **Unique** | (id_warga, bulan_tahun) | 1 catatan/warga/bulan |
+
+### 2.5 Tabel: tagihan_invoices
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id_tagihan | bigint (PK) | Isi otomatis |
+| id_pencatatan | foreignId | Bisa kosong, FK ke pencatatan_meterans |
+| id_warga | foreignId | FK ke wargakus(id_warga) |
+| subtotal_pemakaian | decimal(12,2) | Biaya pemakaian air |
+| biaya_admin | decimal(12,2) | Default: 0 |
+| total_tagihan | decimal(12,2) | subtotal + biaya_admin |
+| status_pembayaran | enum(belum_bayar,lunas,batal) | Default: belum_bayar |
+| tanggal_bayar | datetime | Bisa kosong |
+| metode_bayar | enum(tunai,transfer,qris) | Bisa kosong |
+| timestamps | - | created_at, updated_at |
+
+### 2.6 Tabel: activity_logs
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id | bigint (PK) | Isi otomatis |
+| user_id | foreignId | Bisa kosong, FK ke users |
+| user_name | string(255) | Bisa kosong |
+| action | string(255) | created/updated/deleted |
+| model_type | string(255) | Bisa kosong |
+| model_id | string(255) | Bisa kosong |
+| description | text | Bisa kosong |
+| old_values | text | Bisa kosong, JSON |
+| new_values | text | Bisa kosong, JSON |
+| timestamps | - | created_at, updated_at |
+
+### 2.7 Tabel: settings
+| Kolom | Tipe | Keterangan |
+|-------|------|-----------|
+| id | bigint (PK) | Isi otomatis |
+| key | string(255) | Unique |
+| value | text | Bisa kosong |
+
+---
+
+## 3. ERD (ENTITY RELATIONSHIP DIAGRAM)
+
+```
+  +---------------------+       +--------------------------+
+  |       users         |       |     wargakus              |
+  +---------------------+       +--------------------------+
+  | PK  id              |       | PK  id_warga              |
+  |     name            |       |     nama                  |
+  |     email           |       |     alamat_rumah          |
+  |     role            |       |     blok_rt               |
+  |     no_whatsapp     |       |     no_whatsapp           |
+  +----------+----------+       |     nomor_rekening (uniq) |
+             |                  |     status_aktif          |
+             | 1               +--------------+-------------+
+             |                                |
+             | hasMany                        | hasMany
+             v                                v
+  +------------------------+    +--------------------------+
+  | pencatatan_meterans    |    |   tagihan_invoices       |
+  +------------------------+    +--------------------------+
+  | PK  id_pencatatan      |    | PK  id_tagihan           |
+  | FK  id_warga ----------+----+-> FK  id_warga           |
+  | FK  id_petugas --------+    | FK* id_pencatatan -------+---?
+  |     bulan_tahun        |    |     subtotal_pemakaian   |
+  |     meteran_awal       |    |     biaya_admin          |
+  |     meteran_akhir      |    |     total_tagihan        |
+  |     volume_pemakaian   |    |     status_pembayaran    |
+  |     foto_bukti         |    |     tanggal_bayar        |
+  |     status_validasi    |    |     metode_bayar         |
+  |     catatan            |    |     timestamps           |
+  |     timestamps         |    +--------------------------+
+  +------------------------+
+
+  +----------------------+      +--------------------------+
+  |   master_tarifs      |      |     activity_logs        |
+  +----------------------+      +--------------------------+
+  | PK  id_tarif         |      | PK  id                   |
+  |     nama_tarif       |      | FK  user_id -------------+---> users.id
+  |     rentang_awal     |      |     user_name            |
+  |     rentang_akhir    |      |     action               |
+  |     harga_per_kubik  |      |     model_type           |
+  |     biaya_admin      |      |     model_id             |
+  |     status_aktif     |      |     description          |
+  |     timestamps       |      |     old_values (JSON)    |
+  +----------------------+      |     new_values (JSON)    |
+                                |     timestamps           |
+  +----------------------+      +--------------------------+
+  |     settings         |
+  +----------------------+      Catatan:
+  | PK  id               |      ---?  Relasi opsional:
+  |     key (unique)     |          id_pencatatan bisa NULL
+  |     value            |          (tagihan manual tanpa pencatatan)
+  +----------------------+
+```
+
+### Ringkasan Relasi:
+- **users (1) ke (N) pencatatan_meterans** [id_petugas]
+- **wargakus (1) ke (N) pencatatan_meterans** [id_warga]
+- **wargakus (1) ke (N) tagihan_invoices** [id_warga]
+- **pencatatan_meterans (1) ke (1) tagihan_invoices** [id_pencatatan] (opsional)
+- **activity_logs ke users** [user_id] (bisa kosong)
+
+---
+
+## 4. ALUR KERJA SISTEM
+
+### 4.1 Alur Pencatatan Meteran ke Tagihan ke Pembayaran
+
+```
++----------+    +--------------+    +----------+    +--------------+
+| PETUGAS  |    |   SISTEM     |    |  ADMIN   |    |    WARGA     |
+| LAPANGAN |    |              |    |          |    |              |
++----+-----+    +------+-------+    +----+-----+    +------+-------+
+     |                 |                |                   |
+     | 1. Login        |                |                   |
+     +---------------->+                |                   |
+     |                 |                |                   |
+     | 2. Pilih RT     |                |                   |
+     | 3. Input meter  |                |                   |
+     |    akhir warga  |                |                   |
+     +---------------->+                |                   |
+     |                 | 4. Validasi:   |                   |
+     |                 |    - Cek       |                   |
+     |                 |    lonjakan    |                   |
+     |                 |    - Hitung    |                   |
+     |                 |    volume      |                   |
+     |                 |                |                   |
+     | 5. Simpan +     |                |                   |
+     |    Generate     |                |                   |
+     |    Invoice      |                |                   |
+     <+----------------+                |                   |
+     |                 |                |                   |
+     |                 | 6. Notif WA    |                   |
+     |                 |    ke warga    +------------------>+
+     |                 |    (tagihan    |                   |
+     |                 |     baru)      |                   |
+     |                 |                |                   |
+     |                 |                | 7. Verifikasi     |
+     |                 |                |    Pembayaran     |
+     |                 |                |    (tunai/        |
+     |                 |                |     transfer/     |
+     |                 |                |     QRIS)         |
+     |                 |                +----+              |
+     |                 |                |    | Update       |
+     |                 |                <+---+ status       |
+     |                 |                |    lunas          |
+     |                 |                |                   |
+     |                 | 8. Notif WA    |                   |
+     |                 |    konfirmasi  +------------------>+
+     |                 |    pembayaran  |                   |
+     |                 |                |                   |
+```
+
+### 4.2 Alur Cek Tagihan Publik
+
+```
++----------+         +-------------+          +----------+
+|  WARGA   |         |   SISTEM    |          |reCAPTCHA |
++----------+         +-------------+          +----------+
+| 1. Buka  |         |             |          |          |
+|    url / |         |             |          |          |
+|    publik|         |             |          |          |
++--CARI--> |         |             |          |          |
+|          | 2. Input|             |          |          |
+|          |    No.  |             |          |          |
+|          |    Rek  |             |          |          |
+|          |    +    |             |          |          |
+|          |    Captcha            |          |          |
+|          +-------->|             |          |          |
+|          |         | 3. Validasi |          |          |
+|          |         |    Captcha  +--------->+          |
+|          |         |<------------+          |          |
+|          |         |             |          |          |
+|          | 4. Cari |    Tagihan  |          |          |
+|          <---------+    + Riwayat|          |          |
+|          |         |             |          |          |
+|          | Lihat:  |             |          |          |
+|          | - Tagihan aktif       |          |          |
+|          | - Riwayat bayar       |          |          |
++----------+         +-------------+          +----------+
+```
+
+### 4.3 Alur Role dan Hak Akses
+
+```
++-----------------------------------------------------+
+|                 SIM-AIR SYSTEM                       |
++-----------------------------------------------------+
+|                                                      |
+|  +-----------------+     +-----------------+         |
+|  |     ADMIN       |     |    PETUGAS      |         |
+|  +-----------------+     +-----------------+         |
+|  | V Full Control  |     | V Pencatatan    |         |
+|  | V CRUD Warga    |     |   Meteran       |         |
+|  | V CRUD Tarif    |     | V Riwayat       |         |
+|  | V CRUD Petugas  |     |   Pencatatan    |         |
+|  | V Kelola Tagihan|     | V Lihat Tagihan |         |
+|  | V Laporan & PDF |     |                 |         |
+|  | V Export CSV    |     |                 |         |
+|  | V Activity Log  |     |                 |         |
+|  | V Pengaturan    |     |                 |         |
+|  | V Cek Tagihan   |     |                 |         |
+|  |   (via publik)  |     |                 |         |
+|  +-----------------+     +-----------------+         |
+|           |                       |                  |
+|           +----------+------------+                  |
+|                      |                               |
+|             +--------+--------+                      |
+|             | GUEST (Publik)  |                      |
+|             +-----------------+                      |
+|             | V Cek Tagihan   |                      |
+|             |   via No. Rek   |                      |
+|             +-----------------+                      |
++-----------------------------------------------------+
+```
+
+---
+
+## 5. WIREFRAME DASHBOARD
+
+### 5.1 Dashboard Admin
+
+```
++---------------------------------------------------------------------+
+|  [O] SIM-AIR              [ ] Dashboard Admin               [@] User |
++---------------------------------------------------------------------+
+|                                                                     |
+|  +-------------+  +-------------+  +-------------+  +---------+     |
+|  | [$]         |  | [V]         |  | [!]         |  | [X]     |     |
+|  | Total       |  | Sudah       |  | Belum       |  | Total   |     |
+|  | Tagihan     |  | Dibayar     |  | Dibayar     |  | Tung-   |     |
+|  | Rp50.000.000|  | Rp35.000.000|  | Rp15.000.000|  | gakan   |     |
+|  | Semua status|  | Pemasukan   |  | Outstanding |  | 25 unit |     |
+|  +-------------+  +-------------+  +-------------+  +---------+     |
+|                                                                     |
+|  +--- PERINGATAN TUNGGAKAN (>1 BULAN) ---------------------------+ |
+|  | [X] Ada 5 tagihan yang perlu ditindaklanjuti                  | |
+|  | +-----+----------+----------+---------+--------+             | |
+|  | | No  |  Warga   | Periode  | Jumlah  | Aksi   |             | |
+|  | | 1   | Budi     | 2026-04  | Rp150rb | Detail |             | |
+|  | | 2   | Siti     | 2026-04  | Rp200rb | Detail |             | |
+|  | +-----+----------+----------+---------+--------+             | |
+|  +----------------------------------------------------------------+ |
+|                                                                     |
+|  +--- Pendapatan 12 Bln ---------+  +--- Tagihan Terbaru ---------+ |
+|  | [Chart]                       |  | +-----+--------+--------+  | |
+|  | 2026-05 ########## Rp15jt     |  | |Nama | Total  | Status |  | |
+|  | 2026-04 ########   Rp12jt     |  | | A   | Rp50rb | Lunas  |  | |
+|  | 2026-03 ######     Rp8jt      |  | | B   | Rp75rb | Blm    |  | |
+|  | 2026-02 ####       Rp5jt      |  | | C   | Rp60rb | Lunas  |  | |
+|  +-------------------------------+  | +-----+--------+--------+  | |
+|                                     +-----------------------------+ |
+|  +--- Quick Actions ----------------------------------------------+ |
+|  | [+ Input Tagihan Baru]  [! Laporan Tunggakan]                  | |
+|  | [@ Cetak Laporan PDF]                                          | |
+|  +----------------------------------------------------------------+ |
++---------------------------------------------------------------------+
+```
+
+### 5.2 Dashboard Petugas
+
+```
++---------------------------------------------------------------------+
+|  [O] SIM-AIR              [ ] Dashboard Petugas             [@] User |
++---------------------------------------------------------------------+
+|                                                                     |
+|  +---------------+  +---------------+  +---------------+            |
+|  | [P]           |  | [!]           |  | [H]           |            |
+|  | Pencatatan    |  | Warga Belum   |  | Total RT      |            |
+|  | Bulan Ini     |  | Dicatat       |  |       5       |            |
+|  |      42       |  |       8       |  |               |            |
+|  +---------------+  +---------------+  +---------------+            |
+|                                                                     |
+|  +--- Akses Cepat ---------------+  +--- Pencatatan Terbaru -------+|
+|  |                               |  | +-----+------+----------+   ||
+|  | [P Mulai Pencatatan]         |  | |Nama |Volume| Status   |   ||
+|  |                               |  | | A   | 15m3 | V Valid  |   ||
+|  | [R Riwayat Pencatatan]       |  | | B   | 20m3 | V Valid  |   ||
+|  |                               |  | | C   | 10m3 | ! Warn   |   ||
+|  +-------------------------------+  | +-----+------+----------+   ||
+|                                     +-----------------------------+|
++---------------------------------------------------------------------+
+```
+
+### 5.3 Wireframe Halaman Pencatatan Lapangan
+
+```
++---------------------------------------------------------------------+
+|  [O] SIM-AIR              [ ] Catat Meteran                 [@] User |
++---------------------------------------------------------------------+
+|  Pilih RT: [v RT 01]    |    Periode: 2026-06                       |
+|                                                                     |
+|  +----------------------------------------------------------------+ |
+|  | [V] Warga yang belum dicatat bulan ini:                         | |
+|  | +-----+----------+-----------+--------+------------------+     | |
+|  | | No  | Nama     | Alamat    | Meter  | Meter Akhir      |     | |
+|  | |     |          |           | Awal   | + Foto           |     | |
+|  | | 1   | Andi     | Jl. Mawar | 1250   | [______] [K]     |     | |
+|  | | 2   | Dewi     | Jl. Melati| 2100   | [______] [K]     |     | |
+|  | +-----+----------+-----------+--------+------------------+     | |
+|  |                                                                 | |
+|  |  [V Simpan Semua Pencatatan]                                    | |
+|  +----------------------------------------------------------------+ |
++---------------------------------------------------------------------+
+```
+
+---
+
+## 6. STATISTIK OTOMATIS
+
+### 6.1 Perhitungan Statistik
+
+| Metrik | Rumus | Sumber Data | Implementasi |
+|--------|-------|-------------|--------------|
+| **Total Tagihan** | SUM(total_tagihan) SEMUA STATUS | TagihanInvoice | $totalTagihanSemua |
+| **Sudah Dibayar** | SUM(total_tagihan) WHERE status = lunas | TagihanInvoice | $totalSudahBayar |
+| **Belum Dibayar** | SUM(total_tagihan) WHERE status = belum_bayar | TagihanInvoice | $totalBelumBayar |
+| **Tunggakan** | COUNT(*) WHERE status = belum_bayar | TagihanInvoice | $totalTunggakan |
+
+### 6.2 Statistik Tambahan di Dashboard
+
+| Metrik | Dashboard | Kode |
+|--------|-----------|------|
+| Jumlah Warga Aktif | Admin | Wargaku::where(StatusAktif, true)->count() |
+| Pencatatan Bulan Ini | Admin & Petugas | PencatatanMeteran::where(bulan_tahun, now()->format(Y-m))->count() |
+| Pendapatan Bulan Ini | Admin | SUM tagihan lunas bulan berjalan |
+| Tagihan Overdue | Admin | Tagihan belum bayar > 1 bulan |
+| Warga Belum Dicatat | Petugas | Warga aktif tanpa pencatatan bulan ini |
+| Pendapatan per Bulan | Admin (grafik) | 12 bulan terakhir, group by bulan |
+
+### 6.3 Grafik dan Visualisasi di Dashboard Admin
+
+```
+Pendapatan 12 Bulan Terakhir (Horizontal Bar Chart):
+------------------------------------------------------------------
+2026-05  ##################################  Rp15.000.000
+2026-04  ############################      Rp12.000.000
+2026-03  ##################                Rp 8.000.000
+2026-02  ############                      Rp 5.000.000
+2026-01  #########                         Rp 3.500.000
+------------------------------------------------------------------
+```
+
+---
+
+## 7. STRUKTUR MENU APLIKASI
+
+### Menu Admin
+
+```
+SIM-AIR
++-- [H] Dashboard
+|
++-- [F] MASTER DATA
+|   +-- [P] Data Warga       -> warga.index (CRUD + Cari + Halaman)
+|   +-- [P] Petugas          -> petugas.index (CRUD + Cari)
+|   +-- [$] Tarif Air        -> tarif.index (CRUD Tarif Bertingkat)
+|
++-- [T] TRANSAKSI
+|   +-- [D] Semua Tagihan    -> tagihan.index (Filter Status + Bulan)
+|   +-- [+] Input Tagihan    -> tagihan.create (Manual)
+|   +-- [!] Tunggakan        -> tagihan.tunggakan (Filter + Cari)
+|   +-- [R] Laporan          -> tagihan.laporan (Filter Tanggal + PDF)
+|
++-- [S] PENGATURAN
+|   +-- [L] Activity Log     -> activity-logs.index (Audit Trail)
+|   +-- [G] Pengaturan       -> settings.index (WA API)
+|
++-- [@] Profile              -> profile.edit
++-- [X] Log Out
+```
+
+### Menu Petugas
+
+```
+SIM-AIR
++-- [H] Dashboard
+|
++-- [F] TUGAS
+|   +-- [P] Catat Meteran    -> pencatatan.field (Input per RT)
+|   +-- [D] Riwayat Catat    -> pencatatan.index (Riwayat + Filter)
+|
++-- [@] Profile              -> profile.edit
++-- [X] Log Out
+```
+
+### Menu Publik (Tanpa Login)
+
+```
+PUBLIK
++-- [?] Cek Tagihan         -> publik.cek
+     +-- Input: No. Rekening + reCAPTCHA
+     +-- Output:
+          +-- Tagihan Aktif (Belum Bayar)
+          +-- Riwayat Pembayaran (12 Transaksi Terakhir)
+```
+
+---
+
+## 8. ROADMAP PENGEMBANGAN (LARAVEL + LIVEWIRE)
+
+### Fase 1: V Foundation (Selesai)
+- [x] Setup Laravel 12 + Breeze (Autentikasi)
+- [x] Tailwind CSS + Alpine.js
+- [x] Struktur Database (Migration)
+- [x] Model Eloquent + Relasi
+- [x] CRUD Master Data (Warga, Tarif, Petugas)
+- [x] Pencatatan Meteran dengan Validasi
+- [x] Generate Invoice Otomatis
+- [x] Status Pembayaran (Lunas/Belum/Batal)
+- [x] Role Middleware (Admin/Petugas)
+- [x] Dashboard Admin & Petugas
+- [x] Fitur Cek Tagihan Publik
+- [x] Notifikasi WhatsApp (Fonnte)
+- [x] Export CSV
+
+### Fase 2: (L) Livewire (Rencana)
+
+| Prioritas | Fitur | Deskripsi |
+|-----------|-------|-----------|
+| Tinggi | Livewire Component Dashboard | Statistik waktu nyata tanpa reload |
+| Tinggi | Pencatatan Meteran Livewire | Input field interaktif per RT, auto-save, validasi lonjakan real-time |
+| Tinggi | Tagihan Index + Filter Livewire | Cari & filter tanpa reload, pagination live |
+| Sedang | Livewire Chart Component | Grafik pendapatan interaktif (Chart.js via Livewire) |
+| Sedang | Import Excel Warga | Import data warga dari spreadsheet |
+| Sedang | Export PDF Perbaikan | Template invoice yang lebih baik dengan dompdf |
+| Rendah | Multi-Bulan Pencatatan | Catat meteran untuk beberapa bulan sekaligus |
+| Rendah | Dashboard Real-time | Pusher/Broadcast untuk update live |
+| Rendah | Riwayat Pemakaian per Warga | Grafik tren pemakaian air per pelanggan |
+
+### Fase 3: (*) Advanced Features
+
+| Fitur | Detail |
+|-------|--------|
+| **Manajemen Keuangan** | Buku kas, pengeluaran, saldo |
+| **Sistem Denda** | Denda otomatis untuk keterlambatan |
+| **Pengumuman** | Broadcast message via WhatsApp |
+| **Grafik Lanjutan** | Rekap tahunan, analisis pemakaian |
+| **API REST** | Untuk integrasi aplikasi mobile |
+| **Progressive Web App** | Akses offline untuk petugas lapangan |
+| **Multiple Payment Gateway** | Midtrans, Xendit, dll |
+| **Cetak Laporan Tahunan** | Laporan keuangan lengkap siap audit |
+| **Manajemen Pengeluaran** | Catat biaya operasional + perawatan |
+
+### Arsitektur Livewire yang Direncanakan
+
+```
+app/
++-- Http/
+|   +-- Controllers/       <- Tetap untuk page load awal
+|   +-- Livewire/          <- BARU: Komponen Livewire
+|       +-- Admin/
+|       |   +-- Dashboard.php
+|       |   +-- WargaTable.php
+|       |   +-- TagihanTable.php
+|       +-- Petugas/
+|           +-- PencatatanForm.php
+|
+resources/views/
++-- livewire/              <- BARU: View Livewire
+    +-- admin/
+    |   +-- dashboard.blade.php
+    |   +-- warga-table.blade.php
+    |   +-- tagihan-table.blade.php
+    +-- petugas/
+        +-- pencatatan-form.blade.php
+```
+
+---
+
+## 9. REKOMENDASI UI/UX
+
+### 9.1 Desain Visual
+| Aspek | Rekomendasi | Status Saat Ini |
+|-------|-------------|-----------------|
+| **Warna** | Biru (#3B82F6) sebagai primary, hijau untuk sukses, merah untuk error | V Sudah |
+| **Font** | Inter (modern, mudah dibaca) | V Sudah |
+| **Layout** | Sidebar navigasi tetap (fixed) | V Sudah |
+| **Responsive** | Mobile-friendly dengan sidebar toggle | V Sudah (Alpine.js) |
+| **Komponen** | Stat Card, Badge, Toast Notification | V Sudah |
+
+### 9.2 Rekomendasi Perbaikan
+
+| No | Rekomendasi | Alasan | Prioritas |
+|----|-------------|--------|-----------|
+| 1 | **Dark Mode Toggle** | Kenyamanan pengguna, tren UI modern | Sedang |
+| 2 | **Loading Skeleton** | Feedback visual saat loading data | Sedang |
+| 3 | **Confirmation Dialog** | Sebelum aksi penting (hapus, batal) | Tinggi |
+| 4 | **Auto-save Pencatatan** | Data tidak hilang jika jaringan putus | Tinggi |
+| 5 | **Keyboard Shortcut** | Akses cepat (Ctrl+N = tagihan baru) | Rendah |
+| 6 | **Tooltip pada Ikon** | Memudahkan pemahaman ikon | Sedang |
+| 7 | **Animasi Transisi** | Perpindahan halaman lebih halus | Rendah |
+| 8 | **Empty State Kreatif** | Ilustrasi ketika data kosong | Rendah |
+| 9 | **Pencarian Global** | Cari warga/tagihan dari mana saja | Sedang |
+| 10 | **Breadcrumb Navigasi** | Indikasi posisi halaman | V Sudah |
+| 11 | **Pagination Info** | Menampilkan 1-15 dari 100 | V Sudah |
+| 12 | **Form Validation Inline** | Error muncul per-field | V Sudah |
+
+### 9.3 Aksesibilitas
+| Aspek | Rekomendasi |
+|-------|-------------|
+| **Label Form** | Setiap input memiliki label jelas |
+| **Focus State** | Visible focus ring untuk keyboard navigation |
+| **Color Contrast** | WCAG AA minimum untuk teks |
+| **Alt Text** | Semua gambar/foto memiliki alt text |
+| **Screen Reader** | Gunakan aria-label pada icon-only button |
+
+### 9.4 Pattern UI Utama
+
+```
+Stat Card Pattern:
++---------------------------+
+|  [ikon]          [badge]  |
+|  Label                    |
+|  Value (besar & tebal)    |
+|  Deskripsi (kecil)        |
++---------------------------+
+
+Table Action Pattern:
++-------------------------------------------+
+| [Cari...]      [Filter v] [Export]        |
++-------------------------------------------+
+| Data                                      |
+| dengan                                    |
+| striped rows                              |
++-------------------------------------------+
+| [Edit] [Hapus]   <- Tombol aksi           |
++-------------------------------------------+
+| Halaman: < 1 2 3 ... 10 >                |
++-------------------------------------------+
+
+Form Pattern:
++-------------------------------+
+| Label                   [x]   | <- Validasi inline
+| [Input Field            ]     |
+| Pesan error jika ada          |
+|                               |
+| [Simpan]  [Batal]            |
++-------------------------------+
+```
+
+---
+
+## 10. SPESIFIKASI TEKNIS
+
+### Stack Teknologi
+| Komponen | Teknologi |
+|----------|-----------|
+| Framework | Laravel 12 |
+| PHP | ^8.2 |
+| Database | SQLite (default), support MySQL/PostgreSQL |
+| Frontend | Blade + Tailwind CSS + Alpine.js |
+| PDF | barryvdh/laravel-dompdf |
+| Notifikasi | Fonnte API (WhatsApp Gateway) |
+| Captcha | Google reCAPTCHA |
+| Export | CSV Stream |
+| Auth | Laravel Breeze |
+
+### Struktur Direktori
+```
+sim-air/
++-- app/
+|   +-- Http/
+|   |   +-- Controllers/    <- 10 Controller
+|   |   +-- Middleware/      <- Role Middleware
+|   +-- Models/              <- 7 Model
+|   +-- Services/            <- WhatsAppService
+|   +-- View/Components/     <- Blade Components
++-- database/
+|   +-- migrations/          <- 10 Migration
++-- resources/
+|   +-- views/               <- 25+ Blade Views
++-- routes/
+    +-- web.php              <- 35+ Route Definitions
+    +-- auth.php             <- Route Autentikasi
+```
+
+### Route Overview
+| Prefix | Middleware | Jumlah Route | Deskripsi |
+|--------|-----------|-------------|-----------|
+| / | auth, verified | 1 | Redirect ke dashboard |
+| /dashboard | auth, verified | 1 | Dashboard (berdasarkan role) |
+| /warga | auth, verified, admin | 5 | CRUD warga |
+| /tarif | auth, verified, admin | 5 | CRUD tarif |
+| /petugas | auth, verified, admin | 4 | CRUD petugas |
+| /tagihan | auth, verified, admin | 11 | Manajemen tagihan |
+| /pencatatan | auth, verified | 5 | Pencatatan meteran |
+| /export | auth, verified, admin | 3 | Export CSV |
+| /activity-logs | auth, verified, admin | 1 | Log aktivitas |
+| /settings | auth, verified, admin | 2 | Pengaturan sistem |
+| /publik | public | 2 | Cek tagihan publik |
+| /profile | auth | 3 | Manajemen profil |
+
+---
+
+## 11. FITUR KEAMANAN
+
+| Fitur | Implementasi |
+|-------|-------------|
+| **Autentikasi** | Laravel Breeze (login, register, reset password) |
+| **Otorisasi Role** | Custom middleware role:admin, role:petugas |
+| **Perlindungan CSRF** | @csrf di semua form |
+| **Validasi Input** | $request->validate() di semua controller |
+| **SQL Injection** | Eloquent ORM (parameter binding otomatis) |
+| **Perlindungan XSS** | Blade {{ }} auto-escape |
+| **Upload File** | Validasi image max 5120, disimpan di storage/app/public |
+| **Enkripsi Password** | Hash::make() / bcrypt via Laravel |
+| **reCAPTCHA** | Google reCAPTCHA di halaman publik |
+| **Honeypot** | Hidden field website untuk deteksi spam bot |
+| **Activity Log** | Audit trail semua operasi CRUD |
+| **Verifikasi Email** | verified middleware untuk akses sistem |
+
+---
+
+> **Dokumen ini disusun berdasarkan analisis kode sumber proyek SIM-AIR**
+> *Sistem Informasi Manajemen Air Bersih Kampung*
+> Teknologi: Laravel 12 + Blade + Tailwind CSS + Alpine.js + SQLite
+
+---
+
+## 12. DAFTAR PERBAIKAN
+
+### Bug yang Telah Diperbaiki
+
+| # | Bug | File | Dampak |
+|---|-----|------|--------|
+| 1 | **Double-counting biaya_admin** | DashboardController.php | total_tagihan sudah include biaya_admin, query sebelumnya menjumlahkan keduanya |
+| 2 | **Overdue query tidak mencakup tagihan manual** | DashboardController.php | Tagihan tanpa pencatatan (id_pencatatan = null) tidak muncul di daftar tunggakan |
+| 3 | **Grafik pendapatan pakai created_at** | DashboardController.php | Pendapatan dikelompokkan berdasarkan tanggal buat, bukan tanggal bayar |
+| 4 | **Tidak ada validasi blok_rt** | PencatatanController.php | Endpoint JSON getWargaByRt bisa dipanggil tanpa parameter |
+| 5 | **Rekap per bulan tidak terfilter tanggal** | TagihanController.php | Filter tanggal dari laporan tidak diterapkan ke rekap per bulan |
+
+### Improvement yang Dilakukan
+
+| # | Improvement | Detail |
+|---|-------------|--------|
+| 1 | **Export CSV pakai chunk** | ExportController.php - Mencegah memory leak dengan proses data per 200 record |
+| 2 | **Factory + Tests** | WargakuFactory.php, WargaManagementTest.php, PublicCekTagihanTest.php |
+| 3 | **Hapus view tidak terpakai** | dashboard.blade.php - File redundant (sudah ada dashboard/admin.blade.php) |
+
+### Status Project Saat Ini
+
+| Aspek | Status |
+|-------|--------|
+| **Backend** | 10 Controller, 7 Model, 1 Service, 1 Middleware |
+| **Frontend** | 25+ Blade Views, Tailwind CSS, Alpine.js |
+| **Database** | 10 Migration, 7 Tabel |
+| **Routes** | 35+ Route Definitions |
+| **Tests** | Factory User + Wargaku, Feature Tests untuk Warga & Publik |
+| **Dokumentasi** | Blueprint PDF lengkap Bahasa Indonesia |
